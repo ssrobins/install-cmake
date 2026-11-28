@@ -5,6 +5,7 @@
 # pylint: disable=missing-function-docstring
 
 import argparse
+import json
 import os
 import platform
 import re
@@ -21,6 +22,13 @@ import requests
 
 class TarExtractionError(Exception):
     """Specific error for unsafe tar archive contents."""
+
+
+LATEST_JSON_URL = "https://cmake.org/files/LatestRelease/cmake-latest-files-v1.json"
+DOWNLOAD_PAGE_URL = "https://cmake.org/download/"
+HTTP_TIMEOUT_SECONDS = 30
+LOOKUP_BACKOFF_FACTOR = 2
+ARCHIVE_BACKOFF_FACTOR = 10
 
 
 def get_cmake_version(cmake_version_output):
@@ -45,14 +53,19 @@ def make_retry_session(backoff_factor):
     return http
 
 
+def fetch_text(url, backoff_factor, headers=None):
+    """Return the body of url as text. Raises requests.exceptions.RequestException on failure."""
+    http = make_retry_session(backoff_factor)
+    response = http.get(url, timeout=HTTP_TIMEOUT_SECONDS, headers=headers)
+    response.raise_for_status()
+    return response.text
+
+
 def get_latest_version_from_json():
     """Return the latest stable CMake version from Kitware's JSON file, or "" on failure."""
-    url = "https://cmake.org/files/LatestRelease/cmake-latest-files-v1.json"
-    http = make_retry_session(backoff_factor=2)
     try:
-        response = http.get(url, timeout=30)
-        response.raise_for_status()
-        latest = response.json()["version"]["string"]
+        text = fetch_text(LATEST_JSON_URL, LOOKUP_BACKOFF_FACTOR)
+        latest = json.loads(text)["version"]["string"]
     except (requests.exceptions.RequestException, ValueError, KeyError, TypeError):
         return ""
     if re.fullmatch(r"\d+\.\d+\.\d+", latest):
@@ -148,16 +161,14 @@ class CMakeInstall:
             print("Could not read the CMake latest release JSON, falling back to cmake.org.",
                 flush=True)
 
-        http = make_retry_session(backoff_factor=2)
         try:
-            response = http.get("https://cmake.org/download/", timeout=30,
+            page = fetch_text(DOWNLOAD_PAGE_URL, LOOKUP_BACKOFF_FACTOR,
                 headers={"User-Agent": "Mozilla/72 (X11; Linux i686)"})
-            response.raise_for_status()
         except requests.exceptions.RequestException as error:
-            print("Could not read https://cmake.org/download/", flush=True)
+            print(f"Could not read {DOWNLOAD_PAGE_URL}", flush=True)
             print(error, flush=True)
             sys.exit(1)
-        soup = BeautifulSoup(response.text, "html.parser")
+        soup = BeautifulSoup(page, "html.parser")
 
         # Try to select the latest release candidate when requested
         if self.release_candidate:
@@ -169,7 +180,7 @@ class CMakeInstall:
                     if match:
                         return match.group(1)
             # Fallback: scan entire page for rc versions and pick the highest
-            rc_versions = set(re.findall(r"\b(\d+\.\d+\.\d+-rc\d+)\b", response.text))
+            rc_versions = set(re.findall(r"\b(\d+\.\d+\.\d+-rc\d+)\b", page))
             if rc_versions:
                 def rc_key(v):
                     m = re.match(r"(\d+)\.(\d+)\.(\d+)-rc(\d+)", v)
@@ -200,8 +211,7 @@ class CMakeInstall:
 
     def download(self):
         download_timeout_seconds = 10
-        download_backoff_factor = 10
-        http = make_retry_session(download_backoff_factor)
+        http = make_retry_session(ARCHIVE_BACKOFF_FACTOR)
 
         try:
             print(f"Downloading {self.url}", flush=True)
