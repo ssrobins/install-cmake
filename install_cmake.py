@@ -5,7 +5,6 @@
 # pylint: disable=missing-function-docstring
 
 import argparse
-import json
 import os
 import platform
 import re
@@ -36,11 +35,18 @@ def get_cmake_version(cmake_version_output):
 def get_latest_version_from_json():
     """Return the latest stable CMake version from Kitware's JSON file, or "" on failure."""
     url = "https://cmake.org/files/LatestRelease/cmake-latest-files-v1.json"
+    retry_strategy = Retry(
+        total=3,
+        backoff_factor=2,
+        status_forcelist=[500, 502, 503, 504],
+    )
+    http = requests.Session()
+    http.mount("https://", HTTPAdapter(max_retries=retry_strategy))
     try:
-        with urlopen(url, timeout=30) as response:
-            data = json.loads(response.read().decode("utf-8"))
-        latest = data["version"]["string"]
-    except (OSError, ValueError, KeyError, TypeError):
+        response = http.get(url, timeout=30)
+        response.raise_for_status()
+        latest = response.json()["version"]["string"]
+    except (requests.exceptions.RequestException, ValueError, KeyError, TypeError):
         return ""
     if re.fullmatch(r"\d+\.\d+\.\d+", latest):
         return latest
