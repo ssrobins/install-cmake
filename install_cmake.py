@@ -32,16 +32,24 @@ def get_cmake_version(cmake_version_output):
     return cmake_version
 
 
+def make_retry_session(backoff_factor):
+    """Return a requests session that retries transient connection and 5xx failures."""
+    retry_strategy = Retry(
+        total=3,
+        backoff_factor=backoff_factor,
+        status_forcelist=[500, 502, 503, 504],
+    )
+    adapter = HTTPAdapter(max_retries=retry_strategy)
+    http = requests.Session()
+    http.mount("https://", adapter)
+    http.mount("http://", adapter)
+    return http
+
+
 def get_latest_version_from_json():
     """Return the latest stable CMake version from Kitware's JSON file, or "" on failure."""
     url = "https://cmake.org/files/LatestRelease/cmake-latest-files-v1.json"
-    retry_strategy = Retry(
-        total=3,
-        backoff_factor=2,
-        status_forcelist=[500, 502, 503, 504],
-    )
-    http = requests.Session()
-    http.mount("https://", HTTPAdapter(max_retries=retry_strategy))
+    http = make_retry_session(backoff_factor=2)
     try:
         response = http.get(url, timeout=30)
         response.raise_for_status()
@@ -190,17 +198,8 @@ class CMakeInstall:
 
     def download(self):
         download_timeout_seconds = 10
-        download_retry_count = 3
         download_backoff_factor = 10
-
-        retry_strategy = Retry(
-            total=download_retry_count,
-            backoff_factor=download_backoff_factor,
-        )
-        adapter = HTTPAdapter(max_retries = retry_strategy)
-        http = requests.Session()
-        http.mount("https://", adapter)
-        http.mount("http://", adapter)
+        http = make_retry_session(download_backoff_factor)
 
         try:
             print(f"Downloading {self.url}", flush=True)
