@@ -26,6 +26,8 @@ class TarExtractionError(Exception):
 
 LATEST_JSON_URL = "https://cmake.org/files/LatestRelease/cmake-latest-files-v1.json"
 DOWNLOAD_PAGE_URL = "https://cmake.org/download/"
+USER_AGENT = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 HTTP_TIMEOUT_SECONDS = 30
 LOOKUP_BACKOFF_FACTOR = 2
 ARCHIVE_BACKOFF_FACTOR = 10
@@ -163,7 +165,7 @@ class CMakeInstall:
 
         try:
             page = fetch_text(DOWNLOAD_PAGE_URL, LOOKUP_BACKOFF_FACTOR,
-                headers={"User-Agent": "Mozilla/72 (X11; Linux i686)"})
+                headers={"User-Agent": USER_AGENT})
         except requests.exceptions.RequestException as error:
             print(f"Could not read {DOWNLOAD_PAGE_URL}", flush=True)
             print(error, flush=True)
