@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tarfile
 import zipfile
-from urllib.request import build_opener, HTTPCookieProcessor, install_opener, Request, urlopen
 from bs4 import BeautifulSoup
 from packaging import version
 from requests.adapters import HTTPAdapter
@@ -149,13 +148,16 @@ class CMakeInstall:
             print("Could not read the CMake latest release JSON, falling back to cmake.org.",
                 flush=True)
 
-        opener = build_opener(HTTPCookieProcessor())
-        install_opener(opener)
-        req = Request("https://cmake.org/download/",
-            headers={"User-Agent": "Mozilla/72 (X11; Linux i686)"})
-        with urlopen(req) as response:
-            page = response.read().decode('utf8', errors='ignore')
-            soup = BeautifulSoup(page, "html.parser")
+        http = make_retry_session(backoff_factor=2)
+        try:
+            response = http.get("https://cmake.org/download/", timeout=30,
+                headers={"User-Agent": "Mozilla/72 (X11; Linux i686)"})
+            response.raise_for_status()
+        except requests.exceptions.RequestException as error:
+            print("Could not read https://cmake.org/download/", flush=True)
+            print(error, flush=True)
+            sys.exit(1)
+        soup = BeautifulSoup(response.text, "html.parser")
 
         # Try to select the latest release candidate when requested
         if self.release_candidate:
@@ -167,7 +169,7 @@ class CMakeInstall:
                     if match:
                         return match.group(1)
             # Fallback: scan entire page for rc versions and pick the highest
-            rc_versions = set(re.findall(r"\b(\d+\.\d+\.\d+-rc\d+)\b", page))
+            rc_versions = set(re.findall(r"\b(\d+\.\d+\.\d+-rc\d+)\b", response.text))
             if rc_versions:
                 def rc_key(v):
                     m = re.match(r"(\d+)\.(\d+)\.(\d+)-rc(\d+)", v)
