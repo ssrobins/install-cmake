@@ -5,6 +5,7 @@
 # pylint: disable=missing-function-docstring
 
 import argparse
+import json
 import os
 import platform
 import re
@@ -30,6 +31,20 @@ def get_cmake_version(cmake_version_output):
     if match:
         cmake_version = match.group(0)
     return cmake_version
+
+
+def get_latest_version_from_json():
+    """Return the latest stable CMake version from Kitware's JSON file, or "" on failure."""
+    url = "https://cmake.org/files/LatestRelease/cmake-latest-files-v1.json"
+    try:
+        with urlopen(url, timeout=30) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        latest = data["version"]["string"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if re.fullmatch(r"\d+\.\d+\.\d+", latest):
+        return latest
+    return ""
 
 
 def get_cmake_platform():
@@ -111,6 +126,15 @@ class CMakeInstall:
 
 
     def get_latest_cmake_version(self):
+        # The Kitware JSON file is the preferred source for the latest stable release.
+        # Release candidates are not covered by it, so they still use the page scrape.
+        if not self.release_candidate:
+            json_version = get_latest_version_from_json()
+            if json_version:
+                return json_version
+            print("Could not read the CMake latest release JSON, falling back to cmake.org.",
+                flush=True)
+
         opener = build_opener(HTTPCookieProcessor())
         install_opener(opener)
         req = Request("https://cmake.org/download/",
