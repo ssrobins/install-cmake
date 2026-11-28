@@ -5,6 +5,7 @@
 # pylint: disable=missing-function-docstring
 
 import argparse
+import json
 import os
 import platform
 import re
@@ -12,7 +13,6 @@ import subprocess
 import sys
 import tarfile
 import zipfile
-from urllib.request import build_opener, HTTPCookieProcessor, install_opener, Request, urlopen
 from bs4 import BeautifulSoup
 from packaging import version
 from requests.adapters import HTTPAdapter
@@ -24,12 +24,55 @@ class TarExtractionError(Exception):
     """Specific error for unsafe tar archive contents."""
 
 
+LATEST_JSON_URL = "https://cmake.org/files/LatestRelease/cmake-latest-files-v1.json"
+DOWNLOAD_PAGE_URL = "https://cmake.org/download/"
+USER_AGENT = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+HTTP_TIMEOUT_SECONDS = 30
+LOOKUP_BACKOFF_FACTOR = 2
+ARCHIVE_BACKOFF_FACTOR = 10
+
+
 def get_cmake_version(cmake_version_output):
     cmake_version = ""
     match = re.search(r"\d+\.\d+\.\d+(\-rc\d+)?", cmake_version_output)
     if match:
         cmake_version = match.group(0)
     return cmake_version
+
+
+def make_retry_session(backoff_factor):
+    """Return a requests session that retries transient connection and 5xx failures."""
+    retry_strategy = Retry(
+        total=3,
+        backoff_factor=backoff_factor,
+        status_forcelist=[500, 502, 503, 504],
+    )
+    adapter = HTTPAdapter(max_retries=retry_strategy)
+    http = requests.Session()
+    http.mount("https://", adapter)
+    http.mount("http://", adapter)
+    return http
+
+
+def fetch_text(url, backoff_factor, headers=None):
+    """Return the body of url as text. Raises requests.exceptions.RequestException on failure."""
+    http = make_retry_session(backoff_factor)
+    response = http.get(url, timeout=HTTP_TIMEOUT_SECONDS, headers=headers)
+    response.raise_for_status()
+    return response.text
+
+
+def get_latest_version_from_json():
+    """Return the latest stable CMake version from Kitware's JSON file, or "" on failure."""
+    try:
+        text = fetch_text(LATEST_JSON_URL, LOOKUP_BACKOFF_FACTOR)
+        latest = json.loads(text)["version"]["string"]
+    except (requests.exceptions.RequestException, ValueError, KeyError, TypeError):
+        return ""
+    if re.fullmatch(r"\d+\.\d+\.\d+", latest):
+        return latest
+    return ""
 
 
 def get_cmake_platform():
@@ -111,13 +154,23 @@ class CMakeInstall:
 
 
     def get_latest_cmake_version(self):
-        opener = build_opener(HTTPCookieProcessor())
-        install_opener(opener)
-        req = Request("https://cmake.org/download/",
-            headers={"User-Agent": "Mozilla/72 (X11; Linux i686)"})
-        with urlopen(req) as response:
-            page = response.read().decode('utf8', errors='ignore')
-            soup = BeautifulSoup(page, "html.parser")
+        # The Kitware JSON file is the preferred source for the latest stable release.
+        # Release candidates are not covered by it, so they still use the page scrape.
+        if not self.release_candidate:
+            json_version = get_latest_version_from_json()
+            if json_version:
+                return json_version
+            print("Could not read the CMake latest release JSON, falling back to cmake.org.",
+                flush=True)
+
+        try:
+            page = fetch_text(DOWNLOAD_PAGE_URL, LOOKUP_BACKOFF_FACTOR,
+                headers={"User-Agent": USER_AGENT})
+        except requests.exceptions.RequestException as error:
+            print(f"Could not read {DOWNLOAD_PAGE_URL}", flush=True)
+            print(error, flush=True)
+            sys.exit(1)
+        soup = BeautifulSoup(page, "html.parser")
 
         # Try to select the latest release candidate when requested
         if self.release_candidate:
@@ -160,17 +213,7 @@ class CMakeInstall:
 
     def download(self):
         download_timeout_seconds = 10
-        download_retry_count = 3
-        download_backoff_factor = 10
-
-        retry_strategy = Retry(
-            total=download_retry_count,
-            backoff_factor=download_backoff_factor,
-        )
-        adapter = HTTPAdapter(max_retries = retry_strategy)
-        http = requests.Session()
-        http.mount("https://", adapter)
-        http.mount("http://", adapter)
+        http = make_retry_session(ARCHIVE_BACKOFF_FACTOR)
 
         try:
             print(f"Downloading {self.url}", flush=True)
